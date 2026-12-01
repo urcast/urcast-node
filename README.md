@@ -125,14 +125,15 @@ sudo apt update && sudo apt install -y curl
 curl -fsSL https://get.docker.com -o get-docker.sh
 sudo sh get-docker.sh
 
-# Change command to add PI user to docker group so sudo isnt required
-sudo usermod -aG docker "$USER"
+# Change username to add PI username found with 'whoami' to docker group so sudo isnt required for further commands
+sudo usermod -aG docker username
 
 # Confirm Docker status
 docker --version
 docker compose version
 systemctl is-active docker
 ```
+*Then reboot PI to update usergroup settings*
 
 2. Build the image:
 ```bash
