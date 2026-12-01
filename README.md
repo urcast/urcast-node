@@ -172,6 +172,8 @@ getent group gpio i2c    # usually gpio 986, i2c 997
 
 The Raspberry Pi OS defaults are already in the file. If your chips or group ids differ, set `NODE_GPIO_CHIP`, `GPIO_GID` or `I2C_GID` (in the environment or in `.env`) before starting. The container rewrites `.env` when it refreshes the JWT, so it runs as uid/gid 1000 by default; if your Pi user has different ids, set `NODE_UID` and `NODE_GID` to the output of `id -u` and `id -g`.
 
+Blinka has to identify the Pi before `import board` succeeds. The host device tree is not always visible inside the container, so the image forces `BLINKA_FORCEBOARD=RASPBERRY_PI_5` and `BLINKA_FORCECHIP=BCM2XXX`, and `docker-compose.prod.yml` also mounts `/proc/device-tree` read-only. If you run this image on a different Pi model, change those two values in the Dockerfile and rebuild.
+
 Useful commands:
 
 ```bash
@@ -446,6 +448,7 @@ Sensor failures are sent as `null` (or omitted) rather than a made-up value, and
 | Service starts but every sensor reports `n/a` or `init failed` | GPIO permissions. Confirm the service user is in the `gpio` group, then `sudo systemctl restart urcast`. |
 | Readings stop after closing the SSH session | They should not. If they do, the node was started by hand instead of by `urcast.service`; check `systemctl is-enabled urcast` and `systemctl is-active urcast`. |
 | Container starts but the sensors report `n/a` | The devices were not passed in. Use `docker-compose.prod.yml` on the Pi; `docker-compose.yml` deliberately runs without hardware. |
+| Container logs `NotImplementedError: adafruit-platformdetect ... unable to identify the board` | Rebuild so the image picks up the forced Blinka board settings: `docker compose -f docker-compose.prod.yml up -d --build`. Confirm `/proc/device-tree` exists on the host and that the image is running on a Pi 5. |
 | `docker compose` fails with `error gathering device information ... no such file or directory` | The gpiochip node differs from the default. Check `ls /dev/gpiochip*` and set `NODE_GPIO_CHIP=/dev/gpiochip4` (or the node you have) before starting. |
 | Container logs `Permission denied` opening a gpiochip or `/dev/i2c-1` | The group ids are not right. Run `getent group gpio i2c`, set `GPIO_GID` and `I2C_GID` to match, then `docker compose -f docker-compose.prod.yml up -d`. |
 | Container restarts every few seconds | Check `docker compose -f docker-compose.prod.yml logs --tail 50 node`. Usually `.env` is missing on the host, the image predates a code change (`up -d --build`), or I2C is not enabled in `raspi-config`. |

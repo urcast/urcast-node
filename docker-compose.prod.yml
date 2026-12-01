@@ -35,6 +35,7 @@ services:
       - /dev/i2c-1
       - "${NODE_GPIO_CHIP:-/dev/gpiochip0}"
     volumes:
+      - /proc/device-tree:/proc/device-tree:ro
       - ./.env:/app/.env
     stop_grace_period: 15s
     logging:
