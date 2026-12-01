@@ -68,6 +68,7 @@ urcast-node/
 ├── Dockerfile            # Multi-stage image with a prebuilt virtualenv
 ├── docker-compose.yml    # Local container run, no sensor hardware
 ├── docker-compose.prod.yml # Pi container with gpio/i2c passthrough
+├── setup_docker.sh       # Writes host GPIO/I2C ids into .env for Docker
 │
 ├── install.sh            # Installs and enables the systemd service
 ├── start.sh              # Activates the venv and runs run.py (used by systemd)
@@ -119,9 +120,9 @@ cd urcast-node
 cp .env.example .env
 ```
 
-1.5. Install docker:
+2. Install Docker:
 ```bash
-sudo apt update && sudo apt install -y curl
+sudo apt update && sudo apt install -y curl gpiod
 curl -fsSL https://get.docker.com -o get-docker.sh
 sudo sh get-docker.sh
 
@@ -135,24 +136,31 @@ systemctl is-active docker
 ```
 *Then reboot PI to update usergroup settings*
 
-2. Build the image:
+3. Detect the Pi's GPIO and I2C device ids and write them to `.env`:
+```bash
+chmod +x setup_docker.sh
+./setup_docker.sh
+```
+Run this on the Pi host, not inside the container. It records your uid/gid, the Pi header gpiochip, and the owning group ids of `/dev/i2c-1` and that gpiochip. It creates `.env` if it does not exist. Re-run it if you change user, move the repository, or change kernels or wiring.
+
+4. Build the image:
 ```bash
 docker compose -f docker-compose.prod.yml build
 ```
 
-3. Provision the account and node from inside the container. This step is interactive, so run it in a terminal rather than detached; `--setup-only` stops before starting the sensor loop:
+5. Provision the account and node from inside the container. This step is interactive, so run it in a terminal rather than detached; `--setup-only` stops before starting the sensor loop:
 ```bash
 docker compose run --rm node python setup_node.py --setup-only
 ```
 It writes `URCAST_NODE_TOKEN`, the account credentials and `URCAST_NODE_ID` into `.env` on the host, because `.env` is bind-mounted into the container. It uses `docker-compose.yml`, which needs no hardware, so it works before the sensors are wired; run it once per node.
 
-4. Start the node in the background:
+6. Start the node in the background:
 ```bash
 docker compose -f docker-compose.prod.yml up -d
 ```
 This is the only start you need: from here on the Docker service launches the container at boot, with no SSH session and nobody logged in.
 
-5. Check that it is running and sampling:
+7. Check that it is running and sampling:
 ```bash
 docker compose -f docker-compose.prod.yml ps
 docker compose -f docker-compose.prod.yml logs -f node
@@ -163,14 +171,18 @@ The image is built in two stages: dependencies are installed into a virtualenv i
 
 The node only makes outbound connections (HTTPS to the API, MQTT over TLS to the broker), so the container publishes no ports and stays on the default bridge network with Docker's embedded DNS. Nothing on the Pi needs to reach it. There is no container healthcheck for the same reason: the node has no HTTP surface, so `docker compose ... logs` is what shows that samples are arriving.
 
-Hardware access is the only difference between the two compose files. `docker-compose.prod.yml` passes `/dev/i2c-1` and a gpiochip node into the container and adds the `gpio` and `i2c` group ids. Check what your kernel exposes:
+Hardware access is the only difference between the two compose files. `docker-compose.prod.yml` passes `/dev/i2c-1` and one gpiochip into the container and adds the owning group ids. `setup_docker.sh` fills in `NODE_UID`, `NODE_GID`, `NODE_GPIO_CHIP`, `GPIO_GID` and `I2C_GID` from the host automatically, so the defaults do not have to match your kernel or user.
+
+It chooses the Pi header controller from `gpiodetect` (the `pinctrl-*` chip with the most lines) and falls back to the first `/dev/gpiochip*` if `gpiodetect` is unavailable. The group ids are read from the devices themselves with `stat`, not from the usual Raspberry Pi OS names, so a different GID works without manual edits.
+
+To inspect or override the result:
 
 ```bash
-ls /dev/gpiochip*        # gpiochip0 on current Pi 5 kernels, gpiochip4 on older ones
-getent group gpio i2c    # usually gpio 986, i2c 997
+grep -E '^(NODE_UID|NODE_GID|NODE_GPIO_CHIP|GPIO_GID|I2C_GID)=' .env
+ls -l /dev/i2c-1 /dev/gpiochip*
 ```
 
-The Raspberry Pi OS defaults are already in the file. If your chips or group ids differ, set `NODE_GPIO_CHIP`, `GPIO_GID` or `I2C_GID` (in the environment or in `.env`) before starting. The container rewrites `.env` when it refreshes the JWT, so it runs as uid/gid 1000 by default; if your Pi user has different ids, set `NODE_UID` and `NODE_GID` to the output of `id -u` and `id -g`.
+Re-run `./setup_docker.sh` after changing the Pi user, kernel, or wiring. `/dev/i2c-1` must exist before `docker compose up`, because the prod compose file passes it as a device; the script warns if it is missing. If no gpiochip is found, the script warns and the GPIO sensors report `n/a`.
 
 Blinka has to identify the Pi before `import board` succeeds. The host device tree is not always visible inside the container, so the image forces `BLINKA_FORCEBOARD=RASPBERRY_PI_5` and `BLINKA_FORCECHIP=BCM2XXX`, and `docker-compose.prod.yml` also mounts `/proc/device-tree` read-only. If you run this image on a different Pi model, change those two values in the Dockerfile and rebuild.
 
@@ -216,11 +228,11 @@ pip install -r requirements.txt
 
 `requirements.txt` installs Adafruit Blinka (`board`, `busio`, `bitbangio`), the three sensor drivers, `gpiod` for Raspberry Pi 5 GPIO, `paho-mqtt`, and `python-dotenv`. If pip cannot find a `gpiod` wheel for your Python version, install the matching libgpiod development package from Raspberry Pi OS and retry.
 
-On Raspberry Pi OS, make sure your user can access GPIO:
+On Raspberry Pi OS, make sure your user can access both GPIO and I2C:
 ```bash
-sudo usermod -aG gpio "$USER"
+sudo usermod -aG gpio,i2c "$USER"
 ```
-Log out and back in after changing groups.
+Log out and back in after changing groups. `install.sh` also checks for these groups and adds the service user automatically if they are missing.
 
 4. Create the central `.env` from the template:
 ```bash
@@ -445,12 +457,14 @@ Sensor failures are sent as `null` (or omitted) rather than a made-up value, and
 | `URCAST_NODE_TOKEN` or `URCAST_NODE_ID` missing from `.env` | Run `setup_node.py` again. It reuses existing values and fills in missing ones. |
 | `urcast.service` fails with `status=203/EXEC` | The service file points at a missing path or `start.sh` is not executable. Rerun `./install.sh` from the current repository location. |
 | `urcast.service` restarts every 10 seconds | Check `journalctl -u urcast -n 50`. Usually `venv/` is missing, dependencies are not installed in it, or `.env` was never created. |
-| Service starts but every sensor reports `n/a` or `init failed` | GPIO permissions. Confirm the service user is in the `gpio` group, then `sudo systemctl restart urcast`. |
+| Service starts but every sensor reports `n/a` or `init failed` | GPIO/I2C permissions. Confirm the service user is in the `gpio` and `i2c` groups; rerun `./install.sh` or `sudo systemctl restart urcast`. |
 | Readings stop after closing the SSH session | They should not. If they do, the node was started by hand instead of by `urcast.service`; check `systemctl is-enabled urcast` and `systemctl is-active urcast`. |
 | Container starts but the sensors report `n/a` | The devices were not passed in. Use `docker-compose.prod.yml` on the Pi; `docker-compose.yml` deliberately runs without hardware. |
 | Container logs `NotImplementedError: adafruit-platformdetect ... unable to identify the board` | Rebuild so the image picks up the forced Blinka board settings: `docker compose -f docker-compose.prod.yml up -d --build`. Confirm `/proc/device-tree` exists on the host and that the image is running on a Pi 5. |
+| `TSL2591 init failed: [Errno 13] Permission denied: '/dev/i2c-1'` | Re-run `./setup_docker.sh` to write the correct `I2C_GID`, then recreate: `docker compose -f docker-compose.prod.yml up -d --force-recreate`. |
+| `BMP280 init failed: Bus timed out.` | Software I2C is not seeing SCL pulled high. Check GPIO17/27 wiring and pull-ups, then run `sudo i2cdetect -y 1`. If `0x76` appears on bus 1, the BMP280 is wired to the hardware bus, not the software bus. |
 | `docker compose` fails with `error gathering device information ... no such file or directory` | The gpiochip node differs from the default. Check `ls /dev/gpiochip*` and set `NODE_GPIO_CHIP=/dev/gpiochip4` (or the node you have) before starting. |
-| Container logs `Permission denied` opening a gpiochip or `/dev/i2c-1` | The group ids are not right. Run `getent group gpio i2c`, set `GPIO_GID` and `I2C_GID` to match, then `docker compose -f docker-compose.prod.yml up -d`. |
+| Container logs `Permission denied` opening a gpiochip or `/dev/i2c-1` | The group ids are not right. Re-run `./setup_docker.sh`, then `docker compose -f docker-compose.prod.yml up -d --force-recreate`. |
 | Container restarts every few seconds | Check `docker compose -f docker-compose.prod.yml logs --tail 50 node`. Usually `.env` is missing on the host, the image predates a code change (`up -d --build`), or I2C is not enabled in `raspi-config`. |
 | `could not send reading: ... Permission denied: '/app/.env'` | The container user cannot write the bind-mounted `.env`, so the JWT refresh fails. Set `NODE_UID` and `NODE_GID` to your host `id -u` and `id -g`, then recreate the container. |
 | `docker compose` prints `no configuration file provided` | Run it from the repository root, or pass an absolute path with `-f`. |

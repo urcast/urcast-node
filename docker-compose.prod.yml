@@ -18,9 +18,9 @@ name: urcast-node
 #   * GPIO_GID and I2C_GID default to the Raspberry Pi OS group ids. Check with
 #     getent group gpio i2c.
 #
-# The image runs as uid/gid 1000 by default so it can write the bind-mounted
-# .env when the node refreshes its JWT. Override NODE_UID/NODE_GID when your
-# Pi user has different ids (see: id -u, id -g).
+# Run ./setup_docker.sh on the host before building. It writes NODE_UID,
+# NODE_GID, NODE_GPIO_CHIP, GPIO_GID and I2C_GID into .env from the actual
+# devices, so the container can write .env and open the hardware it is given.
 
 services:
   node:

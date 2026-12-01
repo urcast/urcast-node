@@ -14,5 +14,6 @@ services:
     build: .
     image: urcast-node:local
     restart: "no"
+    user: "${NODE_UID:-1000}:${NODE_GID:-1000}"
     volumes:
       - ./.env:/app/.env

@@ -18,6 +18,20 @@ else
     SUDO="sudo"
 fi
 
+ensure_group() {
+    local group="$1"
+
+    if ! getent group "$group" >/dev/null 2>&1; then
+        echo "Warning: group $group does not exist; check GPIO/I2C setup." >&2
+        return
+    fi
+
+    if ! id -nG "$SERVICE_USER" | grep -qw "$group"; then
+        $SUDO usermod -aG "$group" "$SERVICE_USER"
+        echo "Added $SERVICE_USER to the $group group."
+    fi
+}
+
 echo "Setting up ${SERVICE_NAME}.service"
 echo "  user: $SERVICE_USER"
 echo "  path: $REPO_DIR"
@@ -47,6 +61,9 @@ if [ ! -f "$REPO_DIR/.env" ]; then
     echo "  python setup_node.py --setup-only" >&2
     exit 1
 fi
+
+ensure_group gpio
+ensure_group i2c
 
 if [ ! -x "$REPO_DIR/start.sh" ]; then
     if ! chmod +x "$REPO_DIR/start.sh"; then
