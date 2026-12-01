@@ -125,10 +125,10 @@ sudo apt update && sudo apt install -y curl
 curl -fsSL https://get.docker.com -o get-docker.sh
 sudo sh get-docker.sh
 
-//Change command to add PI user to docker group so sudo isnt required
+# Change command to add PI user to docker group so sudo isnt required
 sudo usermod -aG docker "$USER"
 
-//Confirm Docker status
+# Confirm Docker status
 docker --version
 docker compose version
 systemctl is-active docker
